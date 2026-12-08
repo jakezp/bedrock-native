@@ -1,0 +1,20 @@
+# Swift Package Manager & build artifacts
+.build/
+.swiftpm/
+dist/
+*.xcodeproj
+*.xcworkspace
+xcuserdata/
+
+# macOS clutter
+.DS_Store
+._*
+.Spotlight-V100
+.Trashes
+
+# Local game/release payloads (never commit)
+*.ipa
+*.dmg
+*.zip
+*.mcworld
+*.log
