@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 
 struct InstalledBuild: Identifiable, Equatable, Sendable {
@@ -518,8 +519,13 @@ struct BuildManager: Sendable {
             "vtool", "-set-build-version", "maccatalyst", catalystMinVersion, sdk, "-replace",
             "-output", tmpOut.path, binary.path
         ])
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tmpOut.path)
-        _ = try FileManager.default.replaceItemAt(binary, withItemAt: tmpOut)
+        // Use atomic POSIX rename (not FileManager.replaceItemAt, which copies the old file's 0644 mode back!)
+        // and explicitly restore 0755 after replacing so ipsw's repacked IPA binaries are always executable.
+        if Darwin.rename(tmpOut.path, binary.path) != 0 {
+            try FileManager.default.removeItem(at: binary)
+            try FileManager.default.moveItem(at: tmpOut, to: binary)
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binary.path)
         return sdk
     }
 

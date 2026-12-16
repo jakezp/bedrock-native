@@ -181,6 +181,20 @@ final class GameProcessController {
             throw GameProcessError.invalidInfoPlist
         }
         let executable = appBundle.appendingPathComponent(execName)
+        if fm.fileExists(atPath: executable.path), !fm.isExecutableFile(atPath: executable.path) {
+            // Heal binaries from earlier v1.0.0–v1.1.1 Catalyst prepares where replaceItemAt preserved 0644.
+            try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+            let frameworksDir = appBundle.appendingPathComponent("Frameworks", isDirectory: true)
+            if let enumerator = fm.enumerator(at: frameworksDir, includingPropertiesForKeys: [.isRegularFileKey]) {
+                for case let url as URL in enumerator {
+                    if let vals = try? url.resourceValues(forKeys: [.isRegularFileKey]),
+                       vals.isRegularFile == true,
+                       (url.pathExtension == "dylib" || url.deletingLastPathComponent().pathExtension == "framework") {
+                        try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+                    }
+                }
+            }
+        }
         guard fm.isExecutableFile(atPath: executable.path) else {
             throw GameProcessError.failedToLaunch("Executable is missing or not executable: \(executable.path)")
         }
