@@ -290,6 +290,7 @@ struct SetupManager: Sendable {
 
     func exportFairPlayAuth(
         adminPassword: String,
+        onRunnerReady: (@Sendable (PTYRunner) -> Void)? = nil,
         onLog: @escaping @Sendable (String) -> Void
     ) throws {
         let fm = FileManager.default
@@ -306,6 +307,7 @@ struct SetupManager: Sendable {
         onLog("Requesting local FairPlay authorization via ipsw macho export-auth…")
 
         let runner = PTYRunner()
+        onRunnerReady?(runner)
         final class ExportState: @unchecked Sendable {
             let lock = NSLock()
             var passwordAttempts = 0
@@ -321,7 +323,7 @@ struct SetupManager: Sendable {
             stateBox.lock.lock()
             stateBox.buffer.append(chunk)
             let tail = String(stateBox.buffer.suffix(300)).lowercased()
-            let shouldSendPass = (tail.contains("password:") || tail.contains("password for")) && stateBox.passwordAttempts < 2
+            let shouldSendPass = tail.contains("password") && tail.contains(":") && stateBox.passwordAttempts < 2
             if shouldSendPass {
                 stateBox.passwordAttempts += 1
                 stateBox.buffer = ""
@@ -334,12 +336,16 @@ struct SetupManager: Sendable {
             }
 
             let sanitized = Self.sanitizeLogs(chunk, secrets: [adminPassword])
-            for line in sanitized.split(separator: "\n", omittingEmptySubsequences: true) {
-                let text = line.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !text.isEmpty && !text.lowercased().hasPrefix("password:") {
+            for rawLine in sanitized.components(separatedBy: CharacterSet(charactersIn: "\r\n")) {
+                let text = PTYRunner.cleanDisplayLine(rawLine)
+                if !text.isEmpty && !text.lowercased().hasPrefix("password") {
                     onLog(text)
                 }
             }
+        }
+
+        if runner.wasCancelled {
+            throw SetupError.cancelled
         }
 
         let lowered = result.transcript.lowercased()
@@ -362,6 +368,7 @@ struct SetupManager: Sendable {
     func signInToAppleAccount(
         appleID: String,
         password: String,
+        onRunnerReady: (@Sendable (PTYRunner) -> Void)? = nil,
         onLog: @escaping @Sendable (String) -> Void,
         onNeed2FACode: @escaping @Sendable (_ promptMessage: String) async -> String?
     ) throws {
@@ -370,9 +377,10 @@ struct SetupManager: Sendable {
             throw SetupError.commandFailed("ipsw is not installed. Complete Step 3 first.")
         }
 
-        onLog("Connecting to Apple Account sign-in…")
+        onLog("Connecting to Apple Account sign-in for \(appleID)…")
 
         let runner = PTYRunner()
+        onRunnerReady?(runner)
         final class SignInState: @unchecked Sendable {
             let lock = NSLock()
             var rolling = ""
@@ -380,25 +388,39 @@ struct SetupManager: Sendable {
             var sentPassword = false
             var awaiting2FA = false
             var sent2FACount = 0
+            var loggedSigningIn = false
         }
         final class CodeBox: @unchecked Sendable {
             var code: String?
         }
         let stateBox = SignInState()
 
+        // Pass --username directly so ipsw jumps straight to `Password (hidden): ` (and still handle Apple ID prompt as fallback).
         let result = try runner.run(
             executable: ipsw,
-            arguments: ["download", "ipa", "signin"],
+            arguments: ["download", "ipa", "signin", "--username", appleID],
             environment: ["NO_COLOR": "1"]
         ) { chunk, activeRunner in
             let sanitized = Self.sanitizeLogs(chunk, secrets: [password])
-            for rawLine in sanitized.split(separator: "\n", omittingEmptySubsequences: true) {
-                let text = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !text.isEmpty
-                    && !text.lowercased().hasPrefix("password:")
-                    && !text.lowercased().hasPrefix("apple id:") {
-                    onLog(text)
+            for rawLine in sanitized.components(separatedBy: CharacterSet(charactersIn: "\r\n")) {
+                let text = PTYRunner.cleanDisplayLine(rawLine)
+                let lowerLine = text.lowercased()
+                if text.isEmpty
+                    || lowerLine.hasPrefix("password")
+                    || lowerLine.hasPrefix("apple id") {
+                    continue
                 }
+                if lowerLine == "signing in" || lowerLine == "signing in..." {
+                    stateBox.lock.lock()
+                    let first = !stateBox.loggedSigningIn
+                    stateBox.loggedSigningIn = true
+                    stateBox.lock.unlock()
+                    if first {
+                        onLog("Authenticating with Apple (computing FairPlay token — may take 15–45 seconds)…")
+                    }
+                    continue
+                }
+                onLog(text)
             }
 
             stateBox.lock.lock()
@@ -406,14 +428,15 @@ struct SetupManager: Sendable {
             if stateBox.rolling.count > 1200 {
                 stateBox.rolling = String(stateBox.rolling.suffix(1200))
             }
-            let lower = stateBox.rolling.lowercased()
+            let lower = PTYRunner.cleanDisplayLine(stateBox.rolling).lowercased()
 
             var action: String?
             if !stateBox.sentAppleID && (lower.contains("apple id:") || lower.contains("username:") || lower.contains("email:")) {
                 stateBox.sentAppleID = true
                 stateBox.rolling = ""
                 action = "appleid"
-            } else if !stateBox.sentPassword && lower.contains("password:") {
+            } else if !stateBox.sentPassword && lower.contains("password") && lower.contains(":") {
+                // Matches both `Password (hidden): ` (ipsw 3.1.759+) and `Password: `
                 stateBox.sentPassword = true
                 stateBox.rolling = ""
                 action = "password"
@@ -437,7 +460,7 @@ struct SetupManager: Sendable {
                 onLog("Submitting Apple ID…")
                 activeRunner.sendLine(appleID)
             } else if action == "password" {
-                onLog("Authenticating with Apple…")
+                onLog("Submitting password to Apple…")
                 activeRunner.sendLine(password)
             } else if let action, action.hasPrefix("2fa:") {
                 let promptMsg = String(action.dropFirst(4))
@@ -470,7 +493,10 @@ struct SetupManager: Sendable {
         if result.exitCode != 0 {
             let clean = Self.sanitizeLogs(result.transcript, secrets: [password])
             let lower = clean.lowercased()
-            if lower.contains("incorrect") || lower.contains("invalid") || lower.contains("wrong") || lower.contains("password") {
+            if lower.contains("another ipsw download is using the saved state") {
+                throw SetupError.commandFailed("Another ipsw process is still running. Wait a moment or close other ipsw processes, then try again.")
+            }
+            if lower.contains("incorrect") || lower.contains("invalid") || lower.contains("wrong") || lower.contains("bad password") || lower.contains("authentication failed") {
                 throw SetupError.commandFailed("Apple rejected the sign-in. Double-check your Apple ID, password, or verification code and try again.")
             }
             let detail = Self.lastMeaningfulLine(from: clean) ?? "Apple Account sign-in failed (exit \(result.exitCode))."
@@ -493,8 +519,12 @@ struct SetupManager: Sendable {
     }
 
     private static func lastMeaningfulLine(from text: String) -> String? {
-        let lines = text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        return lines.last(where: { !$0.isEmpty && !$0.lowercased().hasPrefix("password:") })
+        let lines = text.components(separatedBy: CharacterSet(charactersIn: "\r\n"))
+            .map { PTYRunner.cleanDisplayLine($0) }
+        return lines.last(where: {
+            let l = $0.lowercased()
+            return !$0.isEmpty && !l.hasPrefix("password") && !l.hasPrefix("apple id") && l != "signing in"
+        })
     }
 
     private static func runStreaming(

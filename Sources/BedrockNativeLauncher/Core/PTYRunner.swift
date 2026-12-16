@@ -1,8 +1,9 @@
+import Darwin
 import Foundation
 
 /// Runs interactive CLI tools (like `ipsw` or `sudo`) inside a real macOS controlling terminal
 /// via `/usr/bin/script -q /dev/null`, allowing SwiftUI sheets to feed passwords and 2FA codes
-/// while streaming sanitized output in real time.
+/// while streaming sanitized output in real time and reliably killing the full child tree on cancel.
 final class PTYRunner: @unchecked Sendable {
     private let process = Process()
     private let inputPipe = Pipe()
@@ -84,8 +85,26 @@ final class PTYRunner: @unchecked Sendable {
         cancelled = true
         lock.unlock()
         closeInput()
-        if process.isRunning {
-            process.terminate()
+
+        guard process.isRunning else { return }
+        let rootPID = process.processIdentifier
+        let descendants = Self.descendantPIDs(of: rootPID)
+
+        // Terminate child processes (e.g. ipsw, sudo) first so locks like online.lock are released immediately.
+        for pid in descendants.reversed() {
+            Darwin.kill(pid, SIGTERM)
+        }
+        process.terminate()
+
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.6) {
+            for pid in descendants.reversed() {
+                if Darwin.kill(pid, 0) == 0 {
+                    Darwin.kill(pid, SIGKILL)
+                }
+            }
+            if Darwin.kill(rootPID, 0) == 0 {
+                Darwin.kill(rootPID, SIGKILL)
+            }
         }
     }
 
@@ -95,8 +114,28 @@ final class PTYRunner: @unchecked Sendable {
         return cancelled
     }
 
+    private static func descendantPIDs(of parent: pid_t) -> [pid_t] {
+        var result: [pid_t] = []
+        var queue: [pid_t] = [parent]
+        while let current = queue.first {
+            queue.removeFirst()
+            let count = proc_listchildpids(current, nil, 0)
+            guard count > 0 else { continue }
+            var pids = [pid_t](repeating: 0, count: Int(count))
+            let actualBytes = proc_listchildpids(current, &pids, Int32(pids.count * MemoryLayout<pid_t>.size))
+            let actualCount = Int(actualBytes) / MemoryLayout<pid_t>.size
+            for i in 0..<max(0, actualCount) {
+                let child = pids[i]
+                if child > 0 && !result.contains(child) {
+                    result.append(child)
+                    queue.append(child)
+                }
+            }
+        }
+        return result
+    }
+
     static func stripANSI(_ input: String) -> String {
-        // Strip CSI/OSC ANSI escape sequences and control noise while keeping newlines.
         let pattern = #"\u{001B}(?:\[[0-?]*[ -/]*[@-~]|\][^\u{0007}\u{001B}]*(?:\u{0007}|\u{001B}\\)|[@-Z\\-_])"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return input }
         let range = NSRange(input.startIndex..<input.endIndex, in: input)
@@ -104,5 +143,14 @@ final class PTYRunner: @unchecked Sendable {
         return stripped
             .replacingOccurrences(of: "\u{0004}", with: "")
             .replacingOccurrences(of: "\r\n", with: "\n")
+    }
+
+    /// Removes ANSI escapes and Unicode braille spinner glyphs (U+2800..U+28FF) used by CLI spinners.
+    static func cleanDisplayLine(_ input: String) -> String {
+        let noANSI = stripANSI(input)
+        let scalars = noANSI.unicodeScalars.filter { scalar in
+            !(scalar.value >= 0x2800 && scalar.value <= 0x28FF) && scalar.value != 0x0D
+        }
+        return String(String.UnicodeScalarView(scalars)).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

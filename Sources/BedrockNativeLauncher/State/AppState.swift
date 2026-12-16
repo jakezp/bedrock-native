@@ -69,6 +69,7 @@ final class AppState {
     private let serverManager = ServerManager()
     private var twoFAContinuation: CheckedContinuation<String?, Never>?
     private var cltPollTask: Task<Void, Never>?
+    private var activePTYRunner: PTYRunner?
     private var monitorTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
     private var monitorActivity: NSObjectProtocol?
@@ -478,10 +479,28 @@ final class AppState {
     }
 
     private func appendSetupLog(_ line: String) {
+        if setupLogs.last == line { return }
         setupLogs.append(line)
         if setupLogs.count > 250 {
             setupLogs.removeFirst(setupLogs.count - 250)
         }
+    }
+
+    func cancelActiveSetupStep() {
+        cltPollTask?.cancel()
+        cltPollTask = nil
+        if let runner = activePTYRunner {
+            runner.cancel()
+            activePTYRunner = nil
+        }
+        if pending2FAPrompt != nil {
+            cancel2FACode()
+        }
+        if activeSetupStep != nil {
+            activeSetupStep = nil
+            appendSetupLog("Cancelled.")
+        }
+        refreshSetupStatus()
     }
 
     func runInstallCLT() {
@@ -620,23 +639,36 @@ final class AppState {
         Task {
             do {
                 try await Task.detached(priority: .userInitiated) { [setupManager] in
-                    try setupManager.exportFairPlayAuth(adminPassword: adminPassword) { line in
-                        Task { @MainActor in self.appendSetupLog(line) }
-                    }
+                    try setupManager.exportFairPlayAuth(
+                        adminPassword: adminPassword,
+                        onRunnerReady: { runner in
+                            Task { @MainActor in self.activePTYRunner = runner }
+                        },
+                        onLog: { line in
+                            Task { @MainActor in self.appendSetupLog(line) }
+                        }
+                    )
                 }.value
                 let fresh = await Task.detached { [setupManager] in setupManager.inspectStatus() }.value
+                self.activePTYRunner = nil
                 self.setupStatus = fresh
                 self.ipswStatus = self.buildManager.inspectIpswStatus()
                 self.activeSetupStep = nil
                 self.appendSetupLog("Local FairPlay authorization exported.")
                 self.showToast(.success, "FairPlay authorization exported")
             } catch let err as SetupError {
+                self.activePTYRunner = nil
                 self.activeSetupStep = nil
-                self.setupError = err.localizedDescription
-                if case .missingAppStoreDownload = err {
-                    self.setupErrorNeedsAppStore = true
+                if case .cancelled = err {
+                    self.appendSetupLog("Cancelled.")
+                } else {
+                    self.setupError = err.localizedDescription
+                    if case .missingAppStoreDownload = err {
+                        self.setupErrorNeedsAppStore = true
+                    }
                 }
             } catch {
+                self.activePTYRunner = nil
                 self.activeSetupStep = nil
                 self.setupError = error.localizedDescription
             }
@@ -656,6 +688,9 @@ final class AppState {
                     try setupManager.signInToAppleAccount(
                         appleID: appleID,
                         password: password,
+                        onRunnerReady: { runner in
+                            Task { @MainActor in self.activePTYRunner = runner }
+                        },
                         onLog: { line in
                             Task { @MainActor in self.appendSetupLog(line) }
                         },
@@ -665,6 +700,7 @@ final class AppState {
                     )
                 }.value
                 let fresh = await Task.detached { [setupManager] in setupManager.inspectStatus() }.value
+                self.activePTYRunner = nil
                 self.setupStatus = fresh
                 self.ipswStatus = self.buildManager.inspectIpswStatus()
                 self.activeSetupStep = nil
@@ -672,10 +708,11 @@ final class AppState {
                 self.appendSetupLog("Signed in to Apple Account (saved in macOS Keychain by ipsw).")
                 self.showToast(.success, "Signed in to Apple Account")
             } catch {
+                self.activePTYRunner = nil
                 self.activeSetupStep = nil
                 self.pending2FAPrompt = nil
                 if case SetupError.cancelled = error {
-                    self.setupLogs.append("Sign-in cancelled.")
+                    self.appendSetupLog("Sign-in cancelled.")
                 } else {
                     self.setupError = error.localizedDescription
                 }

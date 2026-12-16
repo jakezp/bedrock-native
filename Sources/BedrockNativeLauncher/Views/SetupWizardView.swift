@@ -351,7 +351,7 @@ struct SetupWizardView: View {
             highlighted: nextRequiredStep == .fairplayAuth
         ) {
             if state.activeSetupStep == .fairplayAuth {
-                runningBadge("Exporting auth…")
+                runningBadge("Exporting auth…", cancellable: true)
             } else {
                 HStack(spacing: 8) {
                     if !status.fairplayAuthorized {
@@ -388,7 +388,7 @@ struct SetupWizardView: View {
             highlighted: nextRequiredStep == .appleSignIn
         ) {
             if state.activeSetupStep == .appleSignIn {
-                runningBadge(state.pending2FAPrompt != nil ? "Waiting for 2FA…" : "Signing in…")
+                runningBadge(state.pending2FAPrompt != nil ? "Waiting for 2FA…" : "Signing in…", cancellable: true)
             } else {
                 Button {
                     showAppleSignInSheet = true
@@ -599,12 +599,18 @@ struct SetupWizardView: View {
         )
     }
 
-    private func runningBadge(_ text: String) -> some View {
+    private func runningBadge(_ text: String, cancellable: Bool = false) -> some View {
         HStack(spacing: 8) {
             ProgressView().controlSize(.small)
             Text(text)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(.white.opacity(0.75))
+            if cancellable {
+                Button("Cancel") {
+                    state.cancelActiveSetupStep()
+                }
+                .buttonStyle(SecondaryGlassButtonStyle())
+            }
         }
     }
 
