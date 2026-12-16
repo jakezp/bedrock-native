@@ -37,6 +37,9 @@ struct RootView: View {
         }
         .preferredColorScheme(.dark)
         .animation(.spring(response: 0.3, dampingFraction: 0.8), value: state.toast)
+        .sheet(isPresented: $state.showSetupWizard) {
+            SetupWizardView(state: state)
+        }
     }
 
     // MARK: - Sidebar

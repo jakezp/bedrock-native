@@ -22,6 +22,8 @@ enum LauncherPaths {
         .appendingPathComponent(".config/ipsw/fairplay/authorization.fpauth", isDirectory: false)
     static let ipswPreparedDir: URL = homeDirectory
         .appendingPathComponent(".config/ipsw/fairplay/prepared", isDirectory: true)
+    static let ipswPreparedStateFile: URL = ipswPreparedDir
+        .appendingPathComponent("state.bin", isDirectory: false)
 
     static func resolveRuntimeDir() -> URL? {
         let fm = FileManager.default

@@ -12,6 +12,7 @@
 
 - **100% Native arm64 & Metal:** Runs the iOS arm64 binary natively via Mac Catalyst — direct Metal rendering with dramatically lower memory usage and CPU overhead than Wine/emulation stacks.
 - **Pure SwiftUI macOS App (`Bedrock Native.app`):** Native sidebar + menu bar companion, `posix_spawn` process management, live RAM/CPU/thread telemetry, and real-time game & runtime console streaming.
+- **Zero-Terminal Guided Setup Wizard:** Automatically checks for and installs Xcode Command Line Tools, Homebrew, `blacktop/tap/ipsw` (including tap trust & switching away from `homebrew-core`'s non-FairPlay build), Apple's FairPlay support files, local FairPlay authorization, and Apple Account sign-in with native macOS password & 2FA popups — all inside the app.
 - **Self-Contained Releases:** Prebuilt GitHub releases bundle the compiled `libPearRuntime.dylib` and `libcxxcompat.dylib` inside the app — no Xcode project or Python environment required.
 - **Native macOS Input & Window Polish:**
   - 1:1 native display scaling (overrides Catalyst's default 77% scaling for sharp pixels and lower GPU cost).
@@ -42,15 +43,7 @@
 
 ## Getting Started
 
-### Step 1: Install Xcode Command Line Tools
-
-If you don't already have them installed:
-
-```bash
-xcode-select --install
-```
-
-### Step 2: Install Bedrock Native
+### Step 1: Install Bedrock Native
 
 #### Option A — Download the Prebuilt Release (Easiest)
 
@@ -66,7 +59,7 @@ xattr -cr "/Applications/Bedrock Native.app"
 
 #### Option B — Build Everything from Source
 
-No full Xcode app or Python installation is required — just Xcode Command Line Tools (`git`, `swift`, `clang++`, `codesign`, `iconutil`):
+No full Xcode app or Python installation is required — just Xcode Command Line Tools (`xcode-select --install`):
 
 ```bash
 git clone https://github.com/jakezp/bedrock-native.git
@@ -81,47 +74,38 @@ cd bedrock-native
 
 ---
 
-### Step 3: Get Your Copy of Minecraft into Bedrock Native
+### Step 2: Run the Built-In Guided Setup Wizard
 
-You have two ways to add your legitimately owned copy of Minecraft for iOS:
+When you open **Bedrock Native** on a fresh Mac, click **Run Guided Setup** on the Play dashboard (or **Versions → Run Setup Wizard…**). The wizard detects what your Mac already has and walks you through each step with native popups — no Terminal commands needed:
 
-#### Path A — Download Directly from the App Store with `ipsw` (Recommended)
+1. **Xcode Command Line Tools** — triggers Apple's installer for `vtool` & `codesign` and continues automatically when ready.
+2. **Homebrew** — installs Homebrew if not already present (prompts for your macOS admin password once via an ephemeral askpass helper; never stored or logged).
+3. **App Store Downloader (`blacktop/tap/ipsw`)** — automatically taps, trusts, and installs `blacktop/tap/ipsw` (and replaces `homebrew-core`'s non-FairPlay `ipsw` if found).
+4. **Prepare This Mac (~300 MB)** — downloads Apple's FairPlay support files and registers this Mac (`ipsw download ipa setup`).
+5. **Export Local FairPlay Authorization** — exports your Mac's local FairPlay receipt (`ipsw macho export-auth`). Make sure you're signed in to the Mac App Store and have downloaded at least one free iPhone/iPad app once (the wizard includes an **Open App Store** shortcut if needed).
+6. **Sign In to Your Apple Account** — signs in with the Apple Account that owns Minecraft for iOS (supports Apple's 6-digit 2FA verification popup right inside the launcher; credentials are passed directly to `ipsw` and saved in your macOS Keychain, never stored or logged by Bedrock Native).
+7. **Download & Prepare Minecraft** — downloads, FairPlay-decrypts, converts all arm64 Mach-O binaries to Mac Catalyst, patches `Info.plist`, and ad-hoc signs Minecraft automatically.
 
-`ipsw` downloads the iOS `.ipa` from Apple's servers using your own Apple Account and decrypts it locally using your Mac's FairPlay authorization. **Bedrock Native never sees, stores, or logs your Apple Account password or 2FA code.**
+> **Already have a decrypted `.ipa`?** You only need **Step 1** (Xcode Command Line Tools). Drag and drop your `.ipa` into **Versions → Import Decrypted .ipa** (or click **Import .ipa File…** at the bottom of the Setup Wizard).
 
-1. Install `ipsw` from **`blacktop/tap`** (do **not** use `homebrew-core`'s formula — it lacks the FairPlay decryption engine):
+<details>
+<summary>Manual Terminal setup commands (optional, for power users)</summary>
 
 ```bash
-brew install blacktop/tap/ipsw
-```
-
-2. Export your Mac's FairPlay authorization (one-time setup):
-
-```bash
+xcode-select --install
+brew tap blacktop/tap
+brew trust --formula blacktop/tap/ipsw
+brew install --formula blacktop/tap/ipsw
+ipsw download ipa setup
 ipsw macho export-auth
-```
-
-3. Sign in to the Apple Account that owns Minecraft for iOS (one-time setup; credentials stay in macOS Keychain):
-
-```bash
 ipsw download ipa signin
 ```
 
-4. Open **Bedrock Native** → **Versions**, confirm the **App Store Update (ipsw)** card shows **READY**, pick your 2-letter App Store country code (e.g. `US`), and click **Download Latest from App Store**.
-
-Bedrock Native will automatically download, FairPlay-decrypt, verify the arm64 Mach-O binaries, rewrite them to Mac Catalyst (`vtool`), patch `Info.plist`, ad-hoc sign the app bundle, and make it ready to play.
-
-#### Path B — Import an Already-Decrypted `.ipa`
-
-If you already have a decrypted arm64 Minecraft for iOS `.ipa`:
-
-1. Open **Bedrock Native** → **Versions**.
-2. Drag and drop your `.ipa` onto the **Drop a decrypted Minecraft .ipa here** area (or click **Choose .ipa…**).
-3. Bedrock Native verifies the bundle ID (`com.mojang.minecraftpe`) and Mach-O encryption flags (`LC_ENCRYPTION_INFO_64`), converts it to Mac Catalyst, and signs it automatically.
+</details>
 
 ---
 
-### Step 4: Play!
+### Step 3: Play!
 
 1. Go to the **Play** tab and click **Play Minecraft** (or press `⌘⏎`).
 2. Sign in with your Microsoft / Xbox account inside Minecraft if you want Realms, Marketplace, or online multiplayer.

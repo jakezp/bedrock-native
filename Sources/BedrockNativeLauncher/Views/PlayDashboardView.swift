@@ -132,7 +132,11 @@ struct PlayDashboardView: View {
     private var heroStatusPill: some View {
         switch state.runState {
         case .idle:
-            StatusPill(text: "READY TO LAUNCH", color: Theme.emerald)
+            if state.activeBuild == nil {
+                StatusPill(text: "SETUP REQUIRED", color: Theme.amber)
+            } else {
+                StatusPill(text: "READY TO LAUNCH", color: Theme.emerald)
+            }
         case .launching(let ver):
             StatusPill(text: "STARTING \(ver)…", color: Theme.amber, pulsing: true)
         case .running(let ver, _, _):
@@ -146,22 +150,45 @@ struct PlayDashboardView: View {
     private var primaryActionButtons: some View {
         switch state.runState {
         case .idle:
-            Button {
-                state.launchGame()
-            } label: {
+            if state.activeBuild == nil {
                 HStack(spacing: 10) {
-                    Image(systemName: "play.fill")
-                        .font(.system(size: 15, weight: .bold))
-                    Text("Play Minecraft")
-                    Text("⌘⏎")
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(Color.black.opacity(0.22)))
+                    Button {
+                        state.showSetupWizard = true
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "wand.and.stars")
+                                .font(.system(size: 14, weight: .bold))
+                            Text("Run Guided Setup")
+                        }
+                    }
+                    .buttonStyle(PrimaryPlayButtonStyle())
+                    .disabled(state.isBusy)
+
+                    Button {
+                        state.selectedSection = .versions
+                    } label: {
+                        Label("Import .ipa", systemImage: "doc.zipper")
+                    }
+                    .buttonStyle(SecondaryGlassButtonStyle())
                 }
+            } else {
+                Button {
+                    state.launchGame()
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 15, weight: .bold))
+                        Text("Play Minecraft")
+                        Text("⌘⏎")
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(Color.black.opacity(0.22)))
+                    }
+                }
+                .buttonStyle(PrimaryPlayButtonStyle())
+                .disabled(state.isBusy)
             }
-            .buttonStyle(PrimaryPlayButtonStyle())
-            .disabled(state.activeBuild == nil || state.isBusy)
 
         case .launching:
             HStack(spacing: 10) {

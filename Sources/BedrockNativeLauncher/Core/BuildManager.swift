@@ -326,18 +326,23 @@ struct BuildManager: Sendable {
 
     /// Download, decrypt, inspect, store, and prepare the latest Minecraft directly via `ipsw` (no Python).
     func acquireFromAppStore(
-        storeFront: String,
         onProgress: @escaping @Sendable (BuildProgress) -> Void
     ) throws -> InstalledBuild {
-        let status = inspectIpswStatus()
-        guard let ipsw = status.binaryPath else {
-            throw BuildError.ipswNotReady("ipsw is not installed. Install blacktop/tap/ipsw via Homebrew first.")
+        let setup = SetupManager().inspectStatus()
+        guard setup.cltInstalled else {
+            throw BuildError.ipswNotReady("Xcode Command Line Tools are not installed. Open the Setup Wizard to install them.")
         }
-        guard status.authorized else {
-            throw BuildError.ipswNotReady("FairPlay authorization is missing. Run `ipsw macho export-auth` in Terminal once.")
+        guard let ipsw = setup.ipswPath, setup.ipswFromBlacktopTap else {
+            throw BuildError.ipswNotReady("blacktop/tap/ipsw is not installed. Open the Setup Wizard to install it.")
         }
-        guard status.signedIn else {
-            throw BuildError.ipswNotReady("ipsw is not signed in to your Apple Account. Run `ipsw download ipa signin` once.")
+        guard setup.macPrepared else {
+            throw BuildError.ipswNotReady("This Mac hasn't been prepared for App Store downloads yet. Open the Setup Wizard and run Step 4.")
+        }
+        guard setup.fairplayAuthorized else {
+            throw BuildError.ipswNotReady("Local FairPlay authorization is missing. Open the Setup Wizard and run Step 5.")
+        }
+        guard setup.appleSignedIn else {
+            throw BuildError.ipswNotReady("Not signed in to an Apple Account. Open the Setup Wizard and run Step 6.")
         }
 
         let fm = FileManager.default
@@ -349,12 +354,18 @@ struct BuildManager: Sendable {
         try fm.createDirectory(at: decrypted, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: staging) }
 
-        onProgress(BuildProgress(stage: "Downloading from App Store", detail: "Storefront \(storeFront.uppercased())…", fraction: 0.05))
-        try Self.runIpswWithProgress(
-            executable: ipsw,
-            arguments: ["download", "ipa", "--store-front", storeFront.uppercased(), "--output", downloads.path, Self.bundleID]
-        ) { pct, detail in
-            onProgress(BuildProgress(stage: "Downloading from App Store", detail: detail, fraction: 0.05 + pct * 0.45))
+        onProgress(BuildProgress(stage: "Downloading from App Store", detail: "Connecting to Apple App Store…", fraction: 0.05))
+        do {
+            // Note: Omit --store-front so ipsw 3.1.759+ uses the modern FairPlay downloader configured by
+            // `ipsw download ipa setup` + `ipsw download ipa signin` rather than the legacy downloader.
+            try Self.runIpswWithProgress(
+                executable: ipsw,
+                arguments: ["download", "ipa", "--output", downloads.path, Self.bundleID]
+            ) { pct, detail in
+                onProgress(BuildProgress(stage: "Downloading from App Store", detail: detail, fraction: 0.05 + pct * 0.45))
+            }
+        } catch BuildError.commandFailed(_, let raw) {
+            throw BuildError.ipswNotReady(Self.explainIpswError(stage: "download", rawOutput: raw))
         }
 
         let ipas = ((try? fm.contentsOfDirectory(at: downloads, includingPropertiesForKeys: nil)) ?? [])
@@ -364,11 +375,15 @@ struct BuildManager: Sendable {
         }
 
         onProgress(BuildProgress(stage: "Decrypting FairPlay IPA", detail: downloadedIPA.lastPathComponent, fraction: 0.55))
-        try Self.runChecked(
-            executable: ipsw,
-            arguments: ["macho", "decrypt-ipa", downloadedIPA.path, "--output", decrypted.path],
-            extraEnv: ["NO_COLOR": "1"]
-        )
+        do {
+            try Self.runChecked(
+                executable: ipsw,
+                arguments: ["macho", "decrypt-ipa", downloadedIPA.path, "--output", decrypted.path],
+                extraEnv: ["NO_COLOR": "1"]
+            )
+        } catch BuildError.commandFailed(_, let raw) {
+            throw BuildError.ipswNotReady(Self.explainIpswError(stage: "decrypt", rawOutput: raw))
+        }
 
         let repacked = decrypted.appendingPathComponent("repacked.ipa")
         guard fm.fileExists(atPath: repacked.path) else {
@@ -379,6 +394,29 @@ struct BuildManager: Sendable {
             let scaled = 0.65 + (sub.fraction ?? 0.5) * 0.35
             onProgress(BuildProgress(stage: sub.stage, detail: sub.detail, fraction: scaled))
         }
+    }
+
+    private static func explainIpswError(stage: String, rawOutput: String) -> String {
+        let lower = PTYRunner.stripANSI(rawOutput).lowercased()
+        if stage == "download" {
+            if lower.contains("paid apps cannot be purchased") || (lower.contains("license") && lower.contains("not found")) {
+                return "This Apple Account doesn't own Minecraft for iOS. Sign in with the Apple Account that purchased Minecraft on the iOS App Store."
+            }
+            if lower.contains("sign in") || lower.contains("signin") || lower.contains("verification code")
+                || lower.contains("two-factor") || lower.contains("2fa") || lower.contains("too old")
+                || lower.contains("credentials") || lower.contains("not a terminal") {
+                return "Your Apple Account session expired or requires verification. Open the Setup Wizard and re-run Step 6 (Sign In)."
+            }
+        } else {
+            if lower.contains("platform or input format is not supported") {
+                return "Your installed ipsw doesn't support FairPlay decryption. Open the Setup Wizard and run Step 3 to install blacktop/tap/ipsw."
+            }
+            if lower.contains("authorization") || lower.contains("license record") {
+                return "Local FairPlay authorization doesn't match this download. Sign in to the Mac App Store with the same Apple Account, download any iPhone/iPad app once, and re-run Step 5 in the Setup Wizard."
+            }
+        }
+        let cleaned = PTYRunner.stripANSI(rawOutput).trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? "ipsw \(stage) failed." : cleaned
     }
 
     func deleteBuild(version: String) throws -> Int64 {

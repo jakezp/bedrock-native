@@ -34,6 +34,7 @@ struct BedrockNativeLauncherApp: App {
 
                 Divider()
 
+                Button("Guided Setup Wizard…") { state.showSetupWizard = true }
                 Button("Refresh Builds & Worlds") { state.refreshAll() }
                     .keyboardShortcut("r", modifiers: .command)
             }

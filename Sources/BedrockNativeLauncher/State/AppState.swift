@@ -40,6 +40,13 @@ final class AppState {
     var builds: [InstalledBuild] = []
     var runtimeInfo: RuntimeInfo?
     var ipswStatus: IpswStatus = IpswStatus(binaryPath: nil, version: nil, authorized: false, signedIn: false)
+    var setupStatus: SetupStatus = .empty
+    var showSetupWizard: Bool = false
+    var activeSetupStep: SetupStepID?
+    var setupLogs: [String] = []
+    var setupError: String?
+    var setupErrorNeedsAppStore: Bool = false
+    var pending2FAPrompt: String?
     var profiles: [GameProfile] = []
     var worlds: [MinecraftWorld] = []
     var servers: [ExternalServer] = []
@@ -57,8 +64,11 @@ final class AppState {
     private let processController = GameProcessController()
     private let logStreamer = LiveLogStreamer()
     private let buildManager = BuildManager()
+    private let setupManager = SetupManager()
     private let profileManager = ProfileAndWorldsManager()
     private let serverManager = ServerManager()
+    private var twoFAContinuation: CheckedContinuation<String?, Never>?
+    private var cltPollTask: Task<Void, Never>?
     private var monitorTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
     private var monitorActivity: NSObjectProtocol?
@@ -103,10 +113,12 @@ final class AppState {
         if settings.selectedVersion == nil, let latest = builds.first?.version {
             settings.selectedVersion = latest
         }
-        Task.detached { [buildManager] in
+        Task.detached { [buildManager, setupManager] in
             let status = buildManager.inspectIpswStatus()
+            let setup = setupManager.inspectStatus()
             await MainActor.run {
                 self.ipswStatus = status
+                self.setupStatus = setup
             }
         }
         pollLogs()
@@ -424,12 +436,17 @@ final class AppState {
 
     func acquireLatestFromAppStore() {
         guard !isRunning, !isBusy else { return }
-        let sf = settings.storeFront
-        buildProgress = BuildProgress(stage: "Connecting to App Store", detail: "Storefront \(sf)…", fraction: 0.02)
+        guard setupStatus.isReadyForAppStore else {
+            showSetupWizard = true
+            return
+        }
+        buildProgress = BuildProgress(stage: "Connecting to App Store", detail: "Starting FairPlay download…", fraction: 0.02)
+        setupError = nil
+        setupErrorNeedsAppStore = false
         Task {
             do {
                 let installed = try await Task.detached(priority: .userInitiated) { [buildManager] in
-                    try buildManager.acquireFromAppStore(storeFront: sf) { progress in
+                    try buildManager.acquireFromAppStore { progress in
                         Task { @MainActor in
                             self.buildProgress = progress
                         }
@@ -441,9 +458,250 @@ final class AppState {
                 self.showToast(.success, "Downloaded Minecraft \(installed.version)", detail: "Decrypted & prepared for Metal.")
             } catch {
                 self.buildProgress = nil
+                self.setupError = error.localizedDescription
                 self.showToast(.error, "App Store download failed", detail: error.localizedDescription)
             }
         }
+    }
+
+    // MARK: - Guided Setup Wizard Actions
+
+    func refreshSetupStatus() {
+        Task.detached { [buildManager, setupManager] in
+            let status = buildManager.inspectIpswStatus()
+            let setup = setupManager.inspectStatus()
+            await MainActor.run {
+                self.ipswStatus = status
+                self.setupStatus = setup
+            }
+        }
+    }
+
+    private func appendSetupLog(_ line: String) {
+        setupLogs.append(line)
+        if setupLogs.count > 250 {
+            setupLogs.removeFirst(setupLogs.count - 250)
+        }
+    }
+
+    func runInstallCLT() {
+        guard activeSetupStep == nil else { return }
+        activeSetupStep = .clt
+        setupError = nil
+        setupErrorNeedsAppStore = false
+        setupLogs = ["Requesting Apple's Xcode Command Line Tools installer…"]
+
+        Task {
+            do {
+                try await Task.detached { [setupManager] in
+                    try setupManager.triggerCLTInstall()
+                }.value
+                appendSetupLog("Waiting for installation to finish in macOS's popup window…")
+
+                cltPollTask?.cancel()
+                cltPollTask = Task {
+                    for _ in 0..<600 {
+                        try? await Task.sleep(nanoseconds: 2_000_000_000)
+                        if Task.isCancelled { return }
+                        let fresh = await Task.detached { [setupManager] in setupManager.inspectStatus() }.value
+                        if fresh.cltInstalled {
+                            self.setupStatus = fresh
+                            self.activeSetupStep = nil
+                            self.appendSetupLog("Xcode Command Line Tools are installed.")
+                            self.showToast(.success, "Command Line Tools installed")
+                            return
+                        }
+                    }
+                    self.activeSetupStep = nil
+                    self.setupError = "Timed out waiting for Command Line Tools. Click Refresh once macOS finishes installing."
+                }
+            } catch {
+                activeSetupStep = nil
+                setupError = error.localizedDescription
+            }
+        }
+    }
+
+    func cancelWaitingForCLT() {
+        cltPollTask?.cancel()
+        cltPollTask = nil
+        if activeSetupStep == .clt {
+            activeSetupStep = nil
+        }
+        refreshSetupStatus()
+    }
+
+    func runInstallHomebrew(adminPassword: String) {
+        guard activeSetupStep == nil else { return }
+        activeSetupStep = .homebrew
+        setupError = nil
+        setupErrorNeedsAppStore = false
+        setupLogs = ["Verifying administrator password…"]
+
+        Task {
+            do {
+                try await Task.detached(priority: .userInitiated) { [setupManager] in
+                    try setupManager.installHomebrew(adminPassword: adminPassword) { line in
+                        Task { @MainActor in self.appendSetupLog(line) }
+                    }
+                }.value
+                let fresh = await Task.detached { [setupManager] in setupManager.inspectStatus() }.value
+                self.setupStatus = fresh
+                self.activeSetupStep = nil
+                self.appendSetupLog("Homebrew installed successfully.")
+                self.showToast(.success, "Homebrew installed")
+            } catch {
+                self.activeSetupStep = nil
+                self.setupError = error.localizedDescription
+            }
+        }
+    }
+
+    func runInstallIpsw() {
+        guard activeSetupStep == nil else { return }
+        activeSetupStep = .ipsw
+        setupError = nil
+        setupErrorNeedsAppStore = false
+        setupLogs = ["Installing blacktop/tap/ipsw via Homebrew…"]
+
+        Task {
+            do {
+                try await Task.detached(priority: .userInitiated) { [setupManager] in
+                    try setupManager.installIpsw { line in
+                        Task { @MainActor in self.appendSetupLog(line) }
+                    }
+                }.value
+                let fresh = await Task.detached { [setupManager] in setupManager.inspectStatus() }.value
+                self.setupStatus = fresh
+                self.ipswStatus = self.buildManager.inspectIpswStatus()
+                self.activeSetupStep = nil
+                self.appendSetupLog("blacktop/tap/ipsw is ready.")
+                self.showToast(.success, "ipsw installed")
+            } catch {
+                self.activeSetupStep = nil
+                self.setupError = error.localizedDescription
+            }
+        }
+    }
+
+    func runPrepareMac() {
+        guard activeSetupStep == nil else { return }
+        activeSetupStep = .prepareMac
+        setupError = nil
+        setupErrorNeedsAppStore = false
+        setupLogs = ["Preparing this Mac for App Store IPA downloads…"]
+
+        Task {
+            do {
+                try await Task.detached(priority: .userInitiated) { [setupManager] in
+                    try setupManager.prepareMacForIPA { line in
+                        Task { @MainActor in self.appendSetupLog(line) }
+                    }
+                }.value
+                let fresh = await Task.detached { [setupManager] in setupManager.inspectStatus() }.value
+                self.setupStatus = fresh
+                self.activeSetupStep = nil
+                self.appendSetupLog("Mac support files downloaded and registered.")
+                self.showToast(.success, "Mac prepared for App Store downloads")
+            } catch {
+                self.activeSetupStep = nil
+                self.setupError = error.localizedDescription
+            }
+        }
+    }
+
+    func runExportFairPlayAuth(adminPassword: String) {
+        guard activeSetupStep == nil else { return }
+        activeSetupStep = .fairplayAuth
+        setupError = nil
+        setupErrorNeedsAppStore = false
+        setupLogs = ["Verifying administrator password…"]
+
+        Task {
+            do {
+                try await Task.detached(priority: .userInitiated) { [setupManager] in
+                    try setupManager.exportFairPlayAuth(adminPassword: adminPassword) { line in
+                        Task { @MainActor in self.appendSetupLog(line) }
+                    }
+                }.value
+                let fresh = await Task.detached { [setupManager] in setupManager.inspectStatus() }.value
+                self.setupStatus = fresh
+                self.ipswStatus = self.buildManager.inspectIpswStatus()
+                self.activeSetupStep = nil
+                self.appendSetupLog("Local FairPlay authorization exported.")
+                self.showToast(.success, "FairPlay authorization exported")
+            } catch let err as SetupError {
+                self.activeSetupStep = nil
+                self.setupError = err.localizedDescription
+                if case .missingAppStoreDownload = err {
+                    self.setupErrorNeedsAppStore = true
+                }
+            } catch {
+                self.activeSetupStep = nil
+                self.setupError = error.localizedDescription
+            }
+        }
+    }
+
+    func runAppleSignIn(appleID: String, password: String) {
+        guard activeSetupStep == nil else { return }
+        activeSetupStep = .appleSignIn
+        setupError = nil
+        setupErrorNeedsAppStore = false
+        setupLogs = ["Starting Apple Account sign-in…"]
+
+        Task {
+            do {
+                try await Task.detached(priority: .userInitiated) { [setupManager] in
+                    try setupManager.signInToAppleAccount(
+                        appleID: appleID,
+                        password: password,
+                        onLog: { line in
+                            Task { @MainActor in self.appendSetupLog(line) }
+                        },
+                        onNeed2FACode: { prompt in
+                            await self.request2FACodeFromUI(prompt: prompt)
+                        }
+                    )
+                }.value
+                let fresh = await Task.detached { [setupManager] in setupManager.inspectStatus() }.value
+                self.setupStatus = fresh
+                self.ipswStatus = self.buildManager.inspectIpswStatus()
+                self.activeSetupStep = nil
+                self.pending2FAPrompt = nil
+                self.appendSetupLog("Signed in to Apple Account (saved in macOS Keychain by ipsw).")
+                self.showToast(.success, "Signed in to Apple Account")
+            } catch {
+                self.activeSetupStep = nil
+                self.pending2FAPrompt = nil
+                if case SetupError.cancelled = error {
+                    self.setupLogs.append("Sign-in cancelled.")
+                } else {
+                    self.setupError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func request2FACodeFromUI(prompt: String) async -> String? {
+        await withCheckedContinuation { continuation in
+            self.twoFAContinuation = continuation
+            self.pending2FAPrompt = prompt
+        }
+    }
+
+    func submit2FACode(_ code: String) {
+        pending2FAPrompt = nil
+        let cont = twoFAContinuation
+        twoFAContinuation = nil
+        cont?.resume(returning: code)
+    }
+
+    func cancel2FACode() {
+        pending2FAPrompt = nil
+        let cont = twoFAContinuation
+        twoFAContinuation = nil
+        cont?.resume(returning: nil)
     }
 
     func deleteBuild(_ build: InstalledBuild) {

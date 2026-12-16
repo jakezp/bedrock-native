@@ -37,35 +37,34 @@ struct VersionsView: View {
             GlassCard(padding: 18) {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
-                        Label("App Store Update (ipsw)", systemImage: "arrow.down.circle.fill")
+                        Label("App Store Download (ipsw)", systemImage: "arrow.down.circle.fill")
                             .font(.system(size: 14, weight: .bold, design: .rounded))
                             .foregroundStyle(.white)
                         Spacer()
                         StatusPill(
-                            text: state.ipswStatus.isReadyToAcquire ? "READY" : "SETUP NEEDED",
-                            color: state.ipswStatus.isReadyToAcquire ? Theme.emerald : Theme.amber
+                            text: state.setupStatus.isReadyForAppStore
+                                ? "READY"
+                                : "\(state.setupStatus.completedStepCount)/6 SETUP",
+                            color: state.setupStatus.isReadyForAppStore ? Theme.emerald : Theme.amber
                         )
                     }
 
-                    Text("Download, decrypt, and prepare your owned iOS copy of Minecraft directly via ipsw.")
+                    Text(state.setupStatus.isReadyForAppStore
+                         ? "Download, decrypt, and prepare your owned iOS copy of Minecraft directly from the App Store."
+                         : "Use the Guided Setup Wizard to install Homebrew, ipsw, FairPlay authorization, and Apple sign-in automatically.")
                         .font(.system(size: 12))
                         .foregroundStyle(.white.opacity(0.65))
 
                     HStack(spacing: 10) {
-                        HStack(spacing: 6) {
-                            Text("Storefront")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(.white.opacity(0.65))
-                            TextField("ZA", text: Binding(
-                                get: { state.settings.storeFront },
-                                set: { val in
-                                    let clean = String(val.uppercased().filter(\.isLetter).prefix(2))
-                                    state.updateSettings { $0.storeFront = clean }
-                                }
-                            ))
-                            .textFieldStyle(.roundedBorder)
-                            .frame(width: 48)
+                        Button {
+                            state.showSetupWizard = true
+                        } label: {
+                            Label(
+                                state.setupStatus.isReadyForAppStore ? "Setup Wizard…" : "Run Setup Wizard…",
+                                systemImage: "wand.and.stars"
+                            )
                         }
+                        .buttonStyle(SecondaryGlassButtonStyle(tint: state.setupStatus.isReadyForAppStore ? .white : Theme.emerald))
 
                         Spacer()
 
@@ -75,7 +74,7 @@ struct VersionsView: View {
                             Label("Download Latest", systemImage: "icloud.and.arrow.down.fill")
                         }
                         .buttonStyle(SecondaryGlassButtonStyle(tint: Theme.emerald))
-                        .disabled(!state.ipswStatus.isReadyToAcquire || state.isRunning || state.isBusy || state.settings.storeFront.count != 2)
+                        .disabled(!state.setupStatus.isReadyForAppStore || state.isRunning || state.isBusy)
                     }
                 }
             }
