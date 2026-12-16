@@ -89,6 +89,17 @@ static BOOL BOMAnyGameWindowMiniaturized(id app) {
     return NO;
 }
 
+static BOOL BOMAnyGameWindowVisible(id app) {
+    if (!app || ![app respondsToSelector:@selector(windows)]) return YES;
+    NSArray *windows = ((NSArray *(*)(id, SEL))objc_msgSend)(app, @selector(windows));
+    for (id w in windows) {
+        if (!BOMIsMainGameNSWindow(w)) continue;
+        BOOL visible = ((BOOL (*)(id, SEL))objc_msgSend)(w, NSSelectorFromString(@"isVisible"));
+        if (visible) return YES;
+    }
+    return NO;
+}
+
 static void BOMHookExplicitHide(void) {
     Class appCls = NSClassFromString(@"NSApplication");
     SEL hideSel = NSSelectorFromString(@"hide:");
@@ -142,7 +153,12 @@ __attribute__((constructor)) static void BOMCleanExitInit(void) {
                 if (UIApplication.sharedApplication.applicationState != UIApplicationStateBackground) return;
                 if (gBOMExplicitHide) return;
                 id app = BOMSharedNSApp();
+                if (!app) return;
                 if (BOMAnyGameWindowMiniaturized(app)) return;
+                // Only exit if the game window was actually closed/ordered out (red X).
+                // Opening Xbox sign-in (Safari / ASWebAuthenticationSession), switching Spaces,
+                // or covering the window can also fire DidEnterBackground while the window stays visible.
+                if (BOMAnyGameWindowVisible(app)) return;
                 BOMExitNow("red X / background close");
             });
         }];
