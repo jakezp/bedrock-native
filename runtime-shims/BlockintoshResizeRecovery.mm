@@ -23,6 +23,10 @@
 // context when the app really is inactive or in the background (-1: no override).
 static NSInteger gStateOverride = -1;
 
+extern "C" BOOL BOMIsInResizeRecovery(void) {
+    return gStateOverride >= 0;
+}
+
 static void BOMInstallStateOverride(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{

@@ -113,6 +113,14 @@ struct PerformanceView: View {
                 subtitle: "Render at crisp 1:1 macOS resolution instead of iPad scaling.",
                 isOn: Binding(get: { state.settings.nativeScale }, set: { v in state.updateSettings { $0.nativeScale = v } })
             )
+
+            rowDivider
+
+            settingRow(
+                title: "Stay Connected in Background",
+                subtitle: "Keep worlds and multiplayer servers running when another window takes focus.",
+                isOn: Binding(get: { state.settings.keepActive }, set: { v in state.updateSettings { $0.keepActive = v } })
+            )
         }
     }
 

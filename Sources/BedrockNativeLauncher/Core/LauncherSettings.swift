@@ -19,6 +19,7 @@ struct LauncherSettings: Equatable, Sendable {
     var quietKeys: Bool = true
     var systemPointer: Bool = true
     var controllerCompat: Bool = true
+    var keepActive: Bool = true
     var cleanExit: Bool = true
     var autoReapGhostProcess: Bool = true
     var diagnostics: Bool = false
@@ -44,6 +45,7 @@ struct LauncherSettings: Equatable, Sendable {
         if let b = dict["nativeQuietKeys"] as? Bool { s.quietKeys = b }
         if let b = dict["nativeSystemPointer"] as? Bool { s.systemPointer = b }
         if let b = dict["nativeControllerCompat"] as? Bool { s.controllerCompat = b }
+        if let b = dict["nativeKeepActive"] as? Bool { s.keepActive = b }
         if let b = dict["nativeCleanExit"] as? Bool { s.cleanExit = b }
         if let b = dict["nativeAutoReapGhost"] as? Bool { s.autoReapGhostProcess = b }
         if let b = dict["nativeDiagnostics"] as? Bool { s.diagnostics = b }
@@ -80,6 +82,7 @@ struct LauncherSettings: Equatable, Sendable {
         dict["nativeQuietKeys"] = quietKeys
         dict["nativeSystemPointer"] = systemPointer
         dict["nativeControllerCompat"] = controllerCompat
+        dict["nativeKeepActive"] = keepActive
         dict["nativeCleanExit"] = cleanExit
         dict["nativeAutoReapGhost"] = autoReapGhostProcess
         dict["nativeDiagnostics"] = diagnostics
@@ -154,6 +157,7 @@ struct LauncherSettings: Equatable, Sendable {
         env["BOM_INVERT_SCROLL"] = invertScroll ? "1" : "0"
         env["BOM_QUIET_KEYS"] = quietKeys ? "1" : "0"
         env["BOM_SYSTEM_POINTER"] = systemPointer ? "1" : "0"
+        env["BOM_KEEP_ACTIVE"] = keepActive ? "1" : "0"
         env["BOM_CLEAN_EXIT"] = cleanExit ? "1" : "0"
         if diagnostics {
             env["BOM_DIAGNOSTICS"] = "1"
